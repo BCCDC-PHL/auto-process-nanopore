@@ -118,11 +118,21 @@ def analyze_run(config, run):
         analysis_output_dir = os.path.join(base_analysis_outdir, 'fastq_pass_combined')
         run['outdir'] = analysis_output_dir
         
-        analysis_work_dir = os.path.abspath(os.path.join(base_analysis_work_dir, 'work-' + analysis_run_id + '-' + analysis_timestamp))
-        analysis_trace_path = os.path.abspath(os.path.join(analysis_output_dir, f"{analysis_run_id}_{pipeline_short_name}_trace.tsv"))
-        analysis_log_path = os.path.abspath(os.path.join(analysis_output_dir, f"{analysis_run_id}_{pipeline_short_name}_nextflow.log"))
-        analysis_report_path = os.path.abspath(os.path.join(analysis_output_dir, f"{analysis_run_id}_{pipeline_short_name}_report.html"))
-        analysis_timeline_path = os.path.abspath(os.path.join(analysis_output_dir, f"{analysis_run_id}_{pipeline_short_name}_timeline.html"))
+        analysis_work_dir = os.path.abspath(os.path.join(
+            base_analysis_work_dir, 'work-' + analysis_run_id + '-' + analysis_timestamp
+        ))
+        analysis_trace_path = os.path.abspath(os.path.join(
+            analysis_output_dir, f"{analysis_run_id}_{pipeline_short_name}_trace.tsv"
+        ))
+        analysis_log_path = os.path.abspath(os.path.join(
+            analysis_output_dir, f"{analysis_run_id}_{pipeline_short_name}_nextflow.log"
+        ))
+        analysis_report_path = os.path.abspath(os.path.join(
+            analysis_output_dir, f"{analysis_run_id}_{pipeline_short_name}_report.html"
+        ))
+        analysis_timeline_path = os.path.abspath(os.path.join(
+            analysis_output_dir, f"{analysis_run_id}_{pipeline_short_name}_timeline.html"
+        ))
 
         sample_sheet_glob = os.path.join(run_dir, 'sample_sheet*.csv')
         sample_sheets = glob.glob(sample_sheet_glob)
@@ -169,7 +179,11 @@ def analyze_run(config, run):
         try:
             os.makedirs(analysis_work_dir)
             subprocess.run(pipeline_command, capture_output=False, check=True, cwd=analysis_work_dir)
-            logging.info(json.dumps({"event_type": "analysis_completed", "sequencing_run_id": analysis_run_id, "pipeline_command": " ".join(pipeline_command)}))
+            logging.info(json.dumps({
+                "event_type": "analysis_completed",
+                "sequencing_run_id": analysis_run_id,
+                "pipeline_command": " ".join(pipeline_command)
+            }))
 
             shutil.rmtree(analysis_work_dir, ignore_errors=True)
             logging.info(json.dumps({

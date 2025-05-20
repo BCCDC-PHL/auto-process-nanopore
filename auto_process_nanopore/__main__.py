@@ -40,11 +40,17 @@ def main():
             if args.config:
                 try:
                     config = auto_process_nanopore.config.load_config(args.config)
-                    logging.info(json.dumps({"event_type": "config_loaded", "config_file": os.path.abspath(args.config)}))
+                    logging.info(json.dumps({
+                        "event_type": "config_loaded",
+                        "config_file": os.path.abspath(args.config)
+                    }))
                 except json.decoder.JSONDecodeError as e:
                     # If we fail to load the config file, we continue on with the
                     # last valid config that was loaded.
-                    logging.error(json.dumps({"event_type": "load_config_failed", "config_file": os.path.abspath(args.config)}))
+                    logging.error(json.dumps({
+                        "event_type": "load_config_failed",
+                        "config_file": os.path.abspath(args.config)
+                    }))
 
             scan_start_timestamp = datetime.datetime.now()
             for run in core.scan(config):
