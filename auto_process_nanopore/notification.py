@@ -105,16 +105,65 @@ def _collect_email_data(analysis_dir: Path) -> dict:
     :rtype: dict
     """
     email_data = {}
-    sequencing_run_id = os.path.basename(analysis_dir)
+    run_dir = os.path.dirname(analysis_dir)
+    sequencing_run_id = os.path.basename(run_dir)
     email_data['sequencing_run_id'] = sequencing_run_id
     
     libraries_by_library_id = {}
+    fastq_glob = os.path.join(run_dir, 'fastq_pass_combined', '*.fastq.gz')
+    fastqs = glob.glob(fastq_glob)
+    for fastq in fastqs:
+        fastq_filename = os.path.basename(fastq)
+        fastq_filename_split = fastq_filename.split('_')
+        library_id = fastq_filename_split[0]
+        barcode = fastq_filename_split[1]
+        libraries_by_library_id[library_id] = {
+            'library_id': library_id,
+            'barcode': barcode,
+        }
     
     email_data['libraries'] = []
     library_ids_sorted = list(sorted(libraries_by_library_id.keys()))
     for library_id in library_ids_sorted:
         library_data = libraries_by_library_id[library_id]
         email_data['libraries'].append(library_data)
+
+    analysis_id = None
+    nextflow_log_glob = os.path.join(analysis_dir, '*_process-nanopore_nextflow.log')
+    nextflow_logs = glob.glob(nextflow_log_glob)
+    if nextflow_logs and len(nextflow_logs) == 1:
+        nextflow_log = nextflow_logs[0]
+        with open(nextflow_log, 'r') as f:
+            for line in f:
+                if 'Session UUID' in line:
+                    line_split = line.split()
+                    analysis_id = line_split[-1].strip()
+                    break
+
+    timestamp_analysis_start = None
+    timestamp_analysis_complete = None
+    analysis_complete_path = os.path.join(analysis_dir, 'analysis_complete.json')
+    if os.path.exists(analysis_complete_path):
+        with open(analysis_complete_path, 'r') as f:
+            try:
+                analysis_complete = json.load(f)
+                timestamp_analysis_start = analysis_complete.get('timestamp_analysis_start', None)
+                timestamp_analysis_complete = analysis_complete.get('timestamp_analysis_complete', None)
+            except Exception as e:
+                logging.error(json.dumps({"event_type": "parse_analysis_complete_failed", analysis_complete_path: analysis_complete_path}))
+                pass
+            
+    # Should pull this from the outputs somehow...
+    email_data['pipelines'] = [
+        {
+            'name': 'BCCDC-PHL/process-nanopore',
+            'repo': 'https://github.com/BCCDC-PHL/process-nanopore',
+            'version': 'v0.1.0',
+            'analysis_id': analysis_id,
+            'timestamp_analysis_start': timestamp_analysis_start,
+            'timestamp_analysis_complete': timestamp_analysis_complete,
+        }
+    ]
     
 
     return email_data

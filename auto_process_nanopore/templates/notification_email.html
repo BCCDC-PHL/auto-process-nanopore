@@ -37,18 +37,44 @@
     <thead>
       <tr>
         <th>Library ID</th>
+	<th>Barcode</th>
       </tr>
     </thead>
     <tbody>
       {% for library in libraries %}
       <tr>
         <td>{{ library.library_id }}</td>
+	<td>{{ library.barcode }}</td>
       </tr>
       {% endfor %}
     </tbody>
   </table>
 
   <h3>Analysis Metadata</h3>
+
+  <table>
+    <thead>
+      <tr>
+        <th>Pipeline Name</th>
+	<th>Pipeline Version</th>
+	<th>Analysis ID</th>
+	<th>Timestamp Start</th>
+	<th>Timestamp Complete</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for pipeline in pipelines %}
+      <tr>
+        <td><a href="{{ pipeline.repo }}">{{ pipeline.name }}</a></td>
+	<td>{{ pipeline.version }}</td>
+	<td><p style="font-family:'Lucida Console', monospace">{{ pipeline.analysis_id}}</p></td>
+	<td>{{ pipeline.timestamp_analysis_start }}</td>
+	<td>{{ pipeline.timestamp_analysis_complete }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  
 
   <p>
     Please  contact the bioinformatics team if you have any questions.
