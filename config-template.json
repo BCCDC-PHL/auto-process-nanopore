@@ -1,21 +1,22 @@
 {
     "run_parent_dirs": [
-	"/path/to/run-parent-dir"
+        "/path/to/run-parent-dir"
     ],
     "analysis_work_dir": "/path/to/work/auto-process-nanopore",
+    "conda_cache_dir": "/path/to/.conda/envs",
     "notification":{
-	"system_config_file": "/path/to/mcms/config.json",
-	"email_addresses": [
-	    "someone@example.org"
-	],
-	"send_notification_emails": false
+        "system_config_file": "/path/to/mcms/config.json",
+        "email_addresses": [
+            "someone@example.org"
+        ],
+        "send_notification_emails": false
     },
     "scan_interval_seconds": 60,
     "pipelines": [
 	{
-	    "pipeline_name": "BCCDC-PHL/process-nanopore",
-	    "pipeline_version": "v0.1.0",
-	    "pipeline_parameters": {
+            "name": "BCCDC-PHL/process-nanopore",
+            "version": "v0.1.0",
+            "parameters": {
 		"run_dir": null,
 		"samplesheet": null,
 		"outdir": null

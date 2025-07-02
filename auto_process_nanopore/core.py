@@ -10,6 +10,32 @@ import uuid
 
 from typing import Iterator, Optional
 
+import auto_process_nanopore.pre_analysis as pre_analysis
+import auto_process_nanopore.analysis as analysis
+import auto_process_nanopore.post_analysis as post_analysis
+
+from auto_process_nanopore.notification import send_notification_email
+
+
+def find_samplesheet(run_dir):
+    """
+    Find sample_sheet.csv file within a run dir. Returns None if no samplesheet found or
+    if multiple samplesheets are found.
+    """
+    samplesheet_path = None
+    samplesheet_glob = os.path.join(run_dir, 'sample_sheet*.csv')
+    samplesheets = glob.glob(samplesheet_glob)
+    if len(samplesheets) == 0:
+        logging.error(json.dumps({'event_type': 'failed_to_find_samplesheet', 'samplesheet_glob': samplesheet_glob}))
+        return None
+    elif len(samplesheets) == 1:
+        samplesheet_path =  samplesheets[0]
+    elif len(samplesheets) > 1:
+        logging.error(json.dumps({'event_type': 'found_multiple_samplesheets', 'samplesheet_glob': samplesheet_glob}))
+        return None
+
+    return samplesheet_path
+
 
 def find_run_dirs(config, check_upload_complete=True):
     """
@@ -47,11 +73,17 @@ def find_run_dirs(config, check_upload_complete=True):
             if 'excluded_runs' in config:
                 not_excluded = not run_id in config['excluded_runs']
 
+            has_samplesheet = False
+            samplesheet_path = find_samplesheet(subdir)
+            if samplesheet_path and os.path.exists(samplesheet_path):
+                has_samplesheet = True
+
             conditions_checked = {
                 "is_directory": subdir.is_dir(),
                 "matches_nanopore_run_id_format": ((matches_gridion_regex is not None) or
                                                    (matches_promethion_regex is not None)),
                 "analysis_not_already_initiated": analysis_not_already_initiated,
+                "has_samplesheet": has_samplesheet,
                 "not_excluded": not_excluded,
             }
 
@@ -69,6 +101,7 @@ def find_run_dirs(config, check_upload_complete=True):
                 run['run_dir'] = os.path.abspath(subdir.path)
                 run['sequencing_run_id'] = run_id
                 run['instrument_type'] = instrument_type
+                run['samplesheet'] = samplesheet_path
                 yield run
             else:
                 logging.debug(json.dumps({
@@ -93,113 +126,82 @@ def scan(config: dict[str, object]) -> Iterator[Optional[dict[str, object]]]:
         yield run_dir
 
 
-def analyze_run(config, run):
+def analyze_run(config: dict[str, object], run: dict[str, object]):
     """
-    Initiate an analysis on one directory of fastq files.
-    
-    :param config: Application config.
+    Initiate an analysis on one directory of fastq files. We assume that the directory of fastq files is named using
+    a sequencing run ID.
+
+    Runs the pipeline as defined in the config, with parameters configured for the run to be analyzed. Skips any
+    analyses that have already been initiated (whether completed or not).
+
+    Some pipelines may specify that they depend on the outputs of another through their 'dependencies' config.
+    For those pipelines, we confirm that all of the upstream analyses that we depend on are complete, or
+    the analysis will be skipped.
+
+    :param config:
     :type config: dict[str, object]
-    :param run: Sequencing run. Keys: ['run_dir', 'sequencing_run_id', 'instrument_type']
-    :type run: dict[str, str]
+    :param run: Dictionary describing the run to be analyzed.
+                Keys: ['sequencing_run_id', 'fastq_directory', 'instrument_type', 'analysis_parameters']
+    :type run: dict[str, object]
+               Keys: ['sequencing_run_id', 'fastq_directory', 'instrument_type', 'analysis_parameters']
+    :param analysis_type: The type of analysis to perform. Default is 'short', alternative is 'hybrid'.
+    :type analysis_mode: str
     :return: None
-    :rtype: None
+    :rtype: NoneType
     """
-    run_dir = run['run_dir']
     sequencing_run_id = run['sequencing_run_id']
-    base_analysis_outdir = run_dir
-    base_analysis_work_dir = config['analysis_work_dir']
-    
+
     for pipeline in config['pipelines']:
-        pipeline_parameters = pipeline['pipeline_parameters']
-        pipeline_short_name = pipeline['pipeline_name'].split('/')[1].replace('_', '-')
-        pipeline_minor_version = '.'.join(pipeline['pipeline_version'].split('.')[0:2])
-        analysis_timestamp = datetime.datetime.now().strftime('%Y%m%d%H%M%S')
-        analysis_run_id = run['sequencing_run_id']
-        analysis_output_dir = os.path.join(base_analysis_outdir, 'fastq_pass_combined')
-        run['outdir'] = analysis_output_dir
-        
-        analysis_work_dir = os.path.abspath(os.path.join(
-            base_analysis_work_dir, 'work-' + analysis_run_id + '-' + analysis_timestamp
-        ))
-        analysis_trace_path = os.path.abspath(os.path.join(
-            analysis_output_dir, f"{analysis_run_id}_{pipeline_short_name}_trace.tsv"
-        ))
-        analysis_log_path = os.path.abspath(os.path.join(
-            analysis_output_dir, f"{analysis_run_id}_{pipeline_short_name}_nextflow.log"
-        ))
-        analysis_report_path = os.path.abspath(os.path.join(
-            analysis_output_dir, f"{analysis_run_id}_{pipeline_short_name}_report.html"
-        ))
-        analysis_timeline_path = os.path.abspath(os.path.join(
-            analysis_output_dir, f"{analysis_run_id}_{pipeline_short_name}_timeline.html"
-        ))
-
-        sample_sheet_glob = os.path.join(run_dir, 'sample_sheet*.csv')
-        sample_sheets = glob.glob(sample_sheet_glob)
-        sample_sheet_path = None
-        if len(sample_sheets) == 1:
-            sample_sheet_path = sample_sheets[0]
-            run['samplesheet'] = os.path.abspath(sample_sheet_path)
-        else:
+        if pipeline is None:
             logging.error(json.dumps({
-                "event_type": "prepare_analysis_failed",
+                "event_type": "analysis_skipped",
                 "sequencing_run_id": sequencing_run_id,
-                "num_samplesheets_found": len(sample_sheets),
+                "reason": "pipeline_not_found"
             }))
-            return None
-            
-        
-        pipeline_command = [
-            'nextflow',
-            '-log', analysis_log_path,
-            'run',
-            pipeline['pipeline_name'],
-            '-r', pipeline['pipeline_version'],
-            '-profile', 'conda',
-            '--cache', os.path.join(os.path.expanduser('~'), '.conda/envs'),
-            '-work-dir', analysis_work_dir,
-            '-with-trace', analysis_trace_path,
-            '-with-report', analysis_report_path,
-            '-with-timeline', analysis_timeline_path,
-        ]
-
-        for flag, config_value in pipeline_parameters.items():
-            if config_value is None:
-                value = run[flag]
-            else:
-                value = config_value
-            pipeline_command += ['--' + flag, value]
-            pipeline_command = list(map(str, pipeline_command))
-        logging.info(json.dumps({
-            "event_type": "analysis_started",
-            "sequencing_run_id": analysis_run_id,
-            "pipeline_command": " ".join(pipeline_command)
-        }))
+            continue
 
         try:
-            os.makedirs(analysis_work_dir)
-            subprocess.run(pipeline_command, capture_output=False, check=True, cwd=analysis_work_dir)
-            logging.info(json.dumps({
-                "event_type": "analysis_completed",
-                "sequencing_run_id": analysis_run_id,
-                "pipeline_command": " ".join(pipeline_command)
+            logging.debug(json.dumps({
+                "event_type": "prepare_analysis_started",
+                "sequencing_run_id": sequencing_run_id,
+                "pipeline_name": pipeline['name']
             }))
+            pipeline = pre_analysis.prepare_analysis(config, pipeline, run)
+            if not pipeline:
+                logging.error(json.dumps({"event_type": "prepare_analysis_failed", "sequencing_run_id": sequencing_run_id}))
+                return 
+        except Exception as e:
+            logging.error(json.dumps({"event_type": "prepare_analysis_failed", "sequencing_run_id": sequencing_run_id, "pipeline_name": pipeline['name'], "error": str(e)}))
+            return
 
-            shutil.rmtree(analysis_work_dir, ignore_errors=True)
-            logging.info(json.dumps({
-                "event_type": "analysis_work_dir_deleted",
-                "sequencing_run_id": analysis_run_id,
-                "analysis_work_dir_path": analysis_work_dir
+        logging.debug(json.dumps({"event_type": "prepare_analysis_complete", "sequencing_run_id": sequencing_run_id, "pipeline_name": pipeline.get('name', "unknown")}))
+
+        analysis_dependencies_complete = pre_analysis.check_analysis_dependencies_complete(config, pipeline, run)
+        analysis_not_already_started = not os.path.exists(pipeline['parameters']['outdir'])
+        conditions_checked = {
+            'pipeline_dependencies_met': analysis_dependencies_complete,
+            'analysis_not_already_started': analysis_not_already_started,
+        }
+        conditions_met = list(conditions_checked.values())
+
+        if not all(conditions_met):
+            logging.warning(json.dumps({
+                "event_type": "analysis_skipped",
+                "pipeline_name": pipeline['name'],
+                "pipeline_version": pipeline['version'],
+                "pipeline_dependencies": pipeline['dependencies'],
+                "sequencing_run_id": sequencing_run_id,
+                "conditions_checked": conditions_checked,
             }))
-        except subprocess.CalledProcessError as e:
-            logging.error(json.dumps({
-                "event_type": "analysis_failed",
-                "sequencing_run_id": analysis_run_id,
-                "pipeline_command": " ".join(pipeline_command)
-            }))
-        except OSError as e:
-            logging.error(json.dumps({
-                "event_type": "delete_analysis_work_dir_failed",
-                "sequencing_run_id": analysis_run_id,
-                "analysis_work_dir_path": analysis_work_dir
-            }))
+            continue
+
+        if pipeline:
+            analysis.run_pipeline(config, pipeline, run)
+            post_analysis.post_analysis(config, pipeline, run)
+        else:
+            logging.error(json.dumps({"event_type": "analysis_skipped", "sequencing_run_id": sequencing_run_id, "reason": "analysis_preparation_failed"}))
+            continue
+
+    run_analysis_outdir = run['run_dir']
+    
+    send_notification_email(run_analysis_outdir, config['notification'])

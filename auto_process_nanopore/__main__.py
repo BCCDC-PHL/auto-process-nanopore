@@ -57,7 +57,6 @@ def main():
                 if quit_when_safe:
                     exit(0)
                 if run is not None:
-                    print(json.dumps(run, indent=2))
                     try:
                         config = auto_process_nanopore.config.load_config(args.config)
                         logging.info(json.dumps({
