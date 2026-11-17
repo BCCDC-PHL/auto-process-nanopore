@@ -8,200 +8,161 @@ import shutil
 import subprocess
 import uuid
 
+from pathlib import Path
 from typing import Iterator, Optional
 
+import auto_process_nanopore.instrument as instrument
 import auto_process_nanopore.pre_analysis as pre_analysis
 import auto_process_nanopore.analysis as analysis
 import auto_process_nanopore.post_analysis as post_analysis
+import auto_process_nanopore.samplesheet as samplesheet
 
 from auto_process_nanopore.notification import send_notification_email
+from auto_process_nanopore.model import Config, CustomJSONEncoder, InstrumentType, Run
+
+log = logging.getLogger(__name__)
 
 
-def find_samplesheet(run_dir):
+def is_readable(run_dir: Path) -> bool:
     """
-    Find sample_sheet.csv file within a run dir. Returns None if no samplesheet found or
-    if multiple samplesheets are found.
+    Check whether the files needed for the QC analysis are readable.
+    Newly-uploaded runs are only readable by the uploading user until permissions are updated,
+    and the run directory may be readable before the files inside it are.
+
+    :param run_dir: Path to the run directory.
+    :return: True if the run directory and other required files are readable
     """
-    samplesheet_path = None
-    samplesheet_glob = os.path.join(run_dir, 'sample_sheet*.csv')
-    samplesheets = glob.glob(samplesheet_glob)
-    if len(samplesheets) == 0:
-        logging.error(json.dumps({'event_type': 'failed_to_find_samplesheet', 'samplesheet_glob': samplesheet_glob}))
-        return None
-    elif len(samplesheets) == 1:
-        samplesheet_path =  samplesheets[0]
-    elif len(samplesheets) > 1:
-        logging.error(json.dumps({'event_type': 'found_multiple_samplesheets', 'samplesheet_glob': samplesheet_glob}))
-        return None
+    if not os.access(run_dir, os.R_OK | os.X_OK):
+        return False
+    # TODO: determine exactly what we need to be able to read, to proceed.
+    # SampleSheet? fastq_pass dir?
+    paths = []
 
-    return samplesheet_path
+    return all(os.access(path, os.R_OK) for path in paths)
 
 
-def find_run_dirs(config, check_upload_complete=True):
+def is_writable(run_dir: Path) -> bool:
     """
-    Find sequencing run directories under the 'run_parent_dirs' listed in the config.
+    Check whether the files needed for the QC analysis are readable.
+    Newly-uploaded runs are only readable by the uploading user until permissions are updated,
+    and the run directory may be readable before the files inside it are.
+
+    :param run_dir: Path to the run directory.
+    :return: True if the run directory and other required files are readable
+    """
+    if not os.access(run_dir, os.R_OK | os.W_OK |os.X_OK):
+        return False
+    # TODO: determine exactly what we need to be able to write, to proceed.
+    paths = []
+
+    return all(os.access(path, os.W_OK) for path in paths)
+
+
+def find_run_dirs(config: Config):
+    """
+    Find sequencing run directories under the 'run_parent_dirs' listed in the config
+    that are ready to be QC checked.
 
     :param config: Application config.
-    :type config: dict[str, object]
-    :param check_upload_complete: Check for presence of 'upload_complete.json' file.
-    :type check_upload_complete: bool
-    :param check_qc_check_complete: Check for presence of 'qc_check_complete.json' file.
-    :type check_qc_check_complete: bool
-    :return: Run directory. Keys: ['sequencing_run_id', 'run_dir', 'instrument_type']
-    :rtype: Iterator[Optional[dict[str, str]]]
+    :return: Runs that are ready to be QC checked
     """
-    gridion_run_id_regex = "\\d{8}_\\d{4}_X\\d_[A-Z0-9]{8}_[a-f0-9]{8}"
-    promethion_run_id_regex = "\\d{8}_\\d{4}_P2S_\\d{5}-[A-Z0-9]_[A-Z0-9]{8}_[a-f0-9]{8}"
-    run_parent_dirs = config['run_parent_dirs']
-
-    for run_parent_dir in run_parent_dirs:
-        subdirs = os.scandir(run_parent_dir)
+    for run_parent_dir in config.run_parent_dirs:
+        subdirs = []
+        try:
+            subdirs = list(os.scandir(run_parent_dir))
+        except OSError as e:
+            # Parent dirs may be on network storage that's temporarily unavailable.
+            # Skip it for this scan, and try again on the next one.
+            log.error({
+                "event_type": "failed_to_scan_run_parent_dir",
+                "run_parent_dir": str(run_parent_dir),
+                "error": str(e)
+            })
+            continue
 
         for subdir in subdirs:
             run_id = subdir.name
-            matches_gridion_regex = re.match(gridion_run_id_regex, run_id)
-            matches_promethion_regex = re.match(promethion_run_id_regex, run_id)
-            instrument_type = 'unknown'
-            if matches_gridion_regex:
-                instrument_type = 'gridion'
-            elif matches_promethion_regex:
-                instrument_type = 'promethion'
-            upload_complete = os.path.exists(os.path.join(subdir, 'upload_complete.json'))
-            combine_fastq_outdir = os.path.join(subdir, 'fastq_pass_combined')
-            analysis_not_already_initiated = not os.path.exists(combine_fastq_outdir)
-            not_excluded = True
-            if 'excluded_runs' in config:
-                not_excluded = not run_id in config['excluded_runs']
+            run_dir = Path(subdir.path).resolve()
+            instrument_type = instrument.determine_instrument_type(run_id)
 
-            has_samplesheet = False
-            samplesheet_path = find_samplesheet(subdir)
-            if samplesheet_path and os.path.exists(samplesheet_path):
-                has_samplesheet = True
+            combine_fastq_complete_json_file_exists = (run_dir / 'combine_fastq_complete.json').exists()
+            combine_fastq_complete_output_dir_exists = (run_dir / 'fastq_pass_combined').exists()
+            analysis_not_already_initiated = not combine_fastq_complete_output_dir_exists
 
             conditions_checked = {
                 "is_directory": subdir.is_dir(),
-                "matches_nanopore_run_id_format": ((matches_gridion_regex is not None) or
-                                                   (matches_promethion_regex is not None)),
+                "supported_run_id_format": instrument_type != InstrumentType.unknown,
+                "readable": is_readable(run_dir),
+                "writable": is_writable(run_dir),
                 "analysis_not_already_initiated": analysis_not_already_initiated,
-                "has_samplesheet": has_samplesheet,
-                "not_excluded": not_excluded,
+                "not_excluded": run_id not in config.excluded_runs
             }
 
-            if check_upload_complete:
-                conditions_checked["upload_complete"] = upload_complete
-
-            conditions_met = list(conditions_checked.values())
-            if all(conditions_met):
-                logging.info(json.dumps({
+            if all(conditions_checked.values()):
+                log.info({
                     "event_type": "run_directory_found",
                     "sequencing_run_id": run_id,
-                    "run_directory_path": os.path.abspath(subdir.path)
-                }))
-                run = {}
-                run['run_dir'] = os.path.abspath(subdir.path)
-                run['sequencing_run_id'] = run_id
-                run['instrument_type'] = instrument_type
-                run['samplesheet'] = samplesheet_path
+                    "run_directory_path": str(run_dir),
+                })
+                log.debug({
+                    "event_type": "run_directory_checked",
+                    "run_directory_path": str(run_dir),
+                    "conditions_checked": conditions_checked
+                })
+                run = Run(
+                    sequencing_run_id=run_id,
+                    path=run_dir,
+                    instrument_type=instrument_type,
+                    fastq_pass_directory=Path(run_dir / 'fastq_pass'),
+                )
                 yield run
             else:
-                logging.debug(json.dumps({
-                    "event_type": "directory_skipped",
-                    "run_directory_path": os.path.abspath(subdir.path),
+                log.debug({
+                    "event_type": "run_directory_skipped",
+                    "run_directory_path": str(run_dir),
                     "conditions_checked": conditions_checked
-                }))
-                yield None
+                })
+    
 
-
-def scan(config: dict[str, object]) -> Iterator[Optional[dict[str, object]]]:
+def scan(config: Config) -> Iterator[Run]:
     """
     Scanning involves looking for all existing runs.
 
     :param config: Application config.
-    :type config: dict[str, object]
-    :return: A run directory to analyze, or None. Keys: ['run_dir', 'sequencing_run_id', 'instrument_type']
-    :rtype: Iterator[Optional[dict[str, object]]]
+    :return: A run directory to analyze
     """
-    logging.info(json.dumps({"event_type": "scan_start"}))
-    for run_dir in find_run_dirs(config):    
-        yield run_dir
+    log.info({"event_type": "scan_start"})
+    yield from find_run_dirs(config)
 
 
-def analyze_run(config: dict[str, object], run: dict[str, object]):
+def analyze_run(config: Config, run: Run):
     """
-    Initiate an analysis on one directory of fastq files. We assume that the directory of fastq files is named using
-    a sequencing run ID.
-
-    Runs the pipeline as defined in the config, with parameters configured for the run to be analyzed. Skips any
-    analyses that have already been initiated (whether completed or not).
-
-    Some pipelines may specify that they depend on the outputs of another through their 'dependencies' config.
-    For those pipelines, we confirm that all of the upstream analyses that we depend on are complete, or
-    the analysis will be skipped.
-
-    :param config:
-    :type config: dict[str, object]
-    :param run: Dictionary describing the run to be analyzed.
-                Keys: ['sequencing_run_id', 'fastq_directory', 'instrument_type', 'analysis_parameters']
-    :type run: dict[str, object]
-               Keys: ['sequencing_run_id', 'fastq_directory', 'instrument_type', 'analysis_parameters']
-    :param analysis_type: The type of analysis to perform. Default is 'short', alternative is 'hybrid'.
-    :type analysis_mode: str
-    :return: None
-    :rtype: NoneType
-    """
-    sequencing_run_id = run['sequencing_run_id']
-
-    for pipeline in config['pipelines']:
-        if pipeline is None:
-            logging.error(json.dumps({
-                "event_type": "analysis_skipped",
-                "sequencing_run_id": sequencing_run_id,
-                "reason": "pipeline_not_found"
-            }))
-            continue
-
-        try:
-            logging.debug(json.dumps({
-                "event_type": "prepare_analysis_started",
-                "sequencing_run_id": sequencing_run_id,
-                "pipeline_name": pipeline['name']
-            }))
-            pipeline = pre_analysis.prepare_analysis(config, pipeline, run)
-            if not pipeline:
-                logging.error(json.dumps({"event_type": "prepare_analysis_failed", "sequencing_run_id": sequencing_run_id}))
-                return 
-        except Exception as e:
-            logging.error(json.dumps({"event_type": "prepare_analysis_failed", "sequencing_run_id": sequencing_run_id, "pipeline_name": pipeline['name'], "error": str(e)}))
-            return
-
-        logging.debug(json.dumps({"event_type": "prepare_analysis_complete", "sequencing_run_id": sequencing_run_id, "pipeline_name": pipeline.get('name', "unknown")}))
-
-        analysis_dependencies_complete = pre_analysis.check_analysis_dependencies_complete(config, pipeline, run)
-        analysis_not_already_started = not os.path.exists(pipeline['parameters']['outdir'])
-        conditions_checked = {
-            'pipeline_dependencies_met': analysis_dependencies_complete,
-            'analysis_not_already_started': analysis_not_already_started,
-        }
-        conditions_met = list(conditions_checked.values())
-
-        if not all(conditions_met):
-            logging.warning(json.dumps({
-                "event_type": "analysis_skipped",
-                "pipeline_name": pipeline['name'],
-                "pipeline_version": pipeline['version'],
-                "pipeline_dependencies": pipeline['dependencies'],
-                "sequencing_run_id": sequencing_run_id,
-                "conditions_checked": conditions_checked,
-            }))
-            continue
-
-        if pipeline:
-            analysis.run_pipeline(config, pipeline, run)
-            post_analysis.post_analysis(config, pipeline, run)
-        else:
-            logging.error(json.dumps({"event_type": "analysis_skipped", "sequencing_run_id": sequencing_run_id, "reason": "analysis_preparation_failed"}))
-            continue
-
-    run_analysis_outdir = run['run_dir']
+    Initiate an analysis on one directory of fastq files.
     
-    send_notification_email(run_analysis_outdir, config['notification'])
+    :param config: Application config.
+    :param run: Sequencing run
+    :return: None
+    :rtype: None
+    """
+
+    run_analysis_outdir = run.path / 'fastq_pass_combined'
+
+    os.makedirs(
+        run_analysis_outdir,
+        exist_ok=True
+    )
+
+    for pipeline in config.pipelines:
+        log.debug({
+            "event_type": "pre_analysis_starting",
+            "sequencing_run_id": run.sequencing_run_id,
+            "pipeline_name": pipeline.name,
+        })
+
+        pipeline = pre_analysis.prepare_analysis(config, pipeline, run)
+
+        log.debug({
+            "event_type": "prepare_analysis_complete",
+            "sequencing_run_id": run.sequencing_run_id,
+            "pipeline_name": pipeline.name
+        })
