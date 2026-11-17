@@ -147,11 +147,6 @@ def analyze_run(config: Config, run: Run):
 
     run_analysis_outdir = run.path / 'fastq_pass_combined'
 
-    os.makedirs(
-        run_analysis_outdir,
-        exist_ok=True
-    )
-
     for pipeline in config.pipelines:
         log.debug({
             "event_type": "pre_analysis_starting",
@@ -166,3 +161,25 @@ def analyze_run(config: Config, run: Run):
             "sequencing_run_id": run.sequencing_run_id,
             "pipeline_name": pipeline.name
         })
+
+        analysis_dependencies_complete = pre_analysis.check_analysis_dependencies_complete(config, pipeline, run)
+        analysis_not_already_started = not os.path.exists(pipeline.parameters['outdir'])
+        conditions_checked = {
+            'pipeline_dependencies_met': analysis_dependencies_complete,
+            'analysis_not_already_started': analysis_not_already_started,
+        }
+
+        if not all(conditions_checked.values()):
+            log.warning({
+                "event_type": "analysis_skipped",
+                "pipeline_name": pipeline.name,
+                "pipeline_version": pipeline.version,
+                "pipeline_dependencies": pipeline.dependencies,
+                "sequencing_run_id": run.sequencing_run_id,
+                "conditions_checked": conditions_checked,
+            })
+            continue
+
+        analysis_result = analysis.run_pipeline(config, pipeline, run)
+
+        post_analysis.post_analysis(config, pipeline, run, analysis_result)        

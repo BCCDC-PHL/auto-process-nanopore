@@ -1,4 +1,3 @@
-from _typeshed import Incomplete
 import csv
 import datetime
 import glob

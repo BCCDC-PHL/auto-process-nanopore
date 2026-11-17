@@ -36,8 +36,8 @@ def reload_config(config_path: os.PathLike, current_config: Config) -> Config:
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('-c', '--config')
-    parser.add_argument('--log-level')
+    parser.add_argument('-c', '--config', required=True)
+    parser.add_argument('--log-level', default="info", choices=['debug', 'info', 'warning', 'error'])
     parser.add_argument('--log-file', help='Append logs to this file, rotated daily at midnight (default: log to stdout)')
     parser.add_argument('--log-retention-days', type=int, default=90, help='Number of rotated log files to keep. 0 keeps all of them (default: 90)')
     args = parser.parse_args()
@@ -105,8 +105,6 @@ def main():
             config = reload_config(args.config, config)
     except KeyboardInterrupt:
         log.info({"event_type": "quit"})
-
-
 
 if __name__ == '__main__':
     main()
