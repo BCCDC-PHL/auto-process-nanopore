@@ -105,7 +105,7 @@ def make_log_handler(log_file: Optional[os.PathLike]=None, log_retention_days: i
     Make the handler that log records are written to.
 
     If a log file is given, the log is appended to that file (so restarting doesn't overwrite it), and rotated at midnight.
-    Rotated logs are named with the date they cover (eg. 'qc-check.jsonl.2026-10-05').
+    Rotated logs are named with the date they cover (eg. 'auto-process-nanopore.log.jsonl.2026-10-05').
 
     :param log_file: Path to the log file. If None, log to stdout.
     :param log_retention_days: Number of rotated log files to keep. Older ones are deleted. 0 keeps all of them.
@@ -113,6 +113,8 @@ def make_log_handler(log_file: Optional[os.PathLike]=None, log_retention_days: i
     """
     if log_file is None:
         return logging.StreamHandler(sys.stdout)
+
+    os.makedirs(os.path.dirname(os.path.abspath(log_file)), exist_ok=True)
 
     return logging.handlers.TimedRotatingFileHandler(log_file, when='midnight', backupCount=log_retention_days, encoding='utf-8')
 

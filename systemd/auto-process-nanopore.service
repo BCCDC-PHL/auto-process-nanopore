@@ -1,0 +1,17 @@
+# systemd user service. See "Running as a service" in the README.
+[Unit]
+Description=Automated processing of Oxford Nanopore sequence data
+
+[Service]
+# This activates the conda environment, so that nextflow and conda are available.
+ExecStart=%h/bin/start-auto-process-nanopore
+WorkingDirectory=%h
+Restart=on-failure
+RestartSec=60
+# Only signal the tool itself when stopping, so that it can stop nextflow cleanly.
+KillMode=mixed
+# Must be longer than PIPELINE_STOP_TIMEOUT_SECONDS in analysis.py, with time to delete partial outputs.
+TimeoutStopSec=600
+
+[Install]
+WantedBy=default.target

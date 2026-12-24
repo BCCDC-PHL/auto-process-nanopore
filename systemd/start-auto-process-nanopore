@@ -1,0 +1,16 @@
+#!/usr/bin/bash
+
+# Load conda directly, not via ~/.bashrc, which may do nothing in a non-interactive shell.
+source /opt/shared/mambaforge/etc/profile.d/conda.sh
+conda activate auto-process-nanopore
+
+# The pipeline needs dorado to be on the PATH. If it isn't already, uncomment this and correct the path:
+# export PATH="/path/to/dorado/bin:$PATH"
+
+# process-nanopore v0.1.0 isn't compatible with the syntax rules that nextflow uses by default from v26.
+export NXF_SYNTAX_PARSER=v1
+
+# `exec` replaces this script with the tool, so that systemd's stop signal reaches it.
+exec auto-process-nanopore \
+    --config "$HOME/.config/auto-process-nanopore/config.json" \
+    --log-file "$HOME/.local/state/auto-process-nanopore/logs/auto-process-nanopore.log.jsonl"

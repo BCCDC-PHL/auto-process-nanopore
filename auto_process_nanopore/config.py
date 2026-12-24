@@ -1,4 +1,3 @@
-import csv
 import json
 import logging
 import os
@@ -51,17 +50,14 @@ def load_config(config_path: os.PathLike) -> Config:
         with open(notification['system_config_file'], 'r') as f:
             notification.update(json.load(f))
 
-    pipeline_dicts = config_dict.get('pipelines', [])
-    pipeline_objs = []
-    for p in pipeline_dicts:
-        pipeline_obj = Pipeline(
-            name=p['pipeline_name'],
-            version=p['pipeline_version'],
-            parameters=p['pipeline_parameters']
+    # Configs for earlier versions had 'pipeline_name', 'pipeline_version' and 'pipeline_parameters'.
+    config_dict['pipelines'] = [
+        Pipeline(
+            name=p.get('name') or p['pipeline_name'],
+            version=p.get('version') or p['pipeline_version'],
+            parameters=p.get('parameters') or p.get('pipeline_parameters') or {},
         )
-        pipeline_objs.append(pipeline_obj)
+        for p in config_dict.get('pipelines', [])
+    ]
 
-    config = Config.from_dict(config_dict)
-    config.pipelines = pipeline_objs
-
-    return config
+    return Config.from_dict(config_dict)

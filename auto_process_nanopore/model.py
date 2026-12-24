@@ -1,22 +1,9 @@
-import json
-from datetime import datetime
-
-from dataclasses import dataclass, field, fields, asdict
+from dataclasses import dataclass, field, fields
 from enum import StrEnum
 from pathlib import Path
 from typing import Optional
 
-
-class CustomJSONEncoder(json.JSONEncoder):
-    """
-    Helper class to assist with JSON serialization. Pass to json.dumps as cls=CustomJSONEncoder
-    """
-    def default(self, o):
-        if isinstance(o, Path):
-            return str(o)
-        if isinstance(o, datetime):
-            return o.isoformat()
-        return super().default(o)
+MAX_SCAN_INTERVAL_SECONDS = 365 * 24 * 3600
 
 
 class InstrumentType(StrEnum):
@@ -31,11 +18,15 @@ class InstrumentType(StrEnum):
 @dataclass
 class Pipeline:
     """
+    A nextflow pipeline
     """
     name: str
     version: str
-    dependencies: list[dict] = field(default_factory=list)
     parameters: dict = field(default_factory=dict)
+
+    @property
+    def short_name(self) -> str:
+        return self.name.split('/')[-1]
 
 
 @dataclass
@@ -55,9 +46,14 @@ class Config:
     def __post_init__(self):
         self.scan_interval_seconds = float(self.scan_interval_seconds)
         self.run_parent_dirs = [Path(p) for p in self.run_parent_dirs]
-        self.analysis_work_dir = Path(self.analysis_work_dir)
+        self.analysis_work_dir = Path(self.analysis_work_dir).absolute()
         self.conda_cache_dir = Path(self.conda_cache_dir)
-
+        # There's one output directory for each sequencing run, so there can only be one pipeline.
+        if len(self.pipelines) != 1:
+            raise ValueError(f"Expected exactly one pipeline in the config, found {len(self.pipelines)}")
+        # Also false for NaN
+        if not 0 < self.scan_interval_seconds <= MAX_SCAN_INTERVAL_SECONDS:
+            raise ValueError(f"Invalid scan_interval_seconds: {self.scan_interval_seconds}")
 
     @classmethod
     def from_dict(cls, data: dict):
@@ -71,9 +67,8 @@ class Config:
 @dataclass
 class Run:
     """
-    A sequencing run directory that is ready to be QC checked.
+    A sequencing run directory that is ready to be analyzed.
     """
     sequencing_run_id: str
     path: Path
     instrument_type: InstrumentType
-    fastq_pass_directory: Optional[Path] = None
