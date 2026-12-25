@@ -105,6 +105,16 @@ If there's nothing there, run `~/bin/start-auto-process-nanopore` by hand to see
 
 For the service to run while the user isn't logged in, lingering must be enabled for the user (`loginctl enable-linger`).
 
+If the service exits with an error, it's restarted after a minute. If it's started 5 times within an hour, systemd gives up, and it stays in the `failed` state.
+Once you've fixed the problem, start it again:
+
+```
+systemctl --user reset-failed auto-process-nanopore
+systemctl --user start auto-process-nanopore
+```
+
+Starting or restarting the service yourself counts towards the limit too. If systemd refuses to start it, use `reset-failed`.
+
 # Tests
 
 ```
