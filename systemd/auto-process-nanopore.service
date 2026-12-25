@@ -1,6 +1,11 @@
 # systemd user service. See "Running as a service" in the README.
 [Unit]
 Description=Automated processing of Oxford Nanopore sequence data
+# Give up if it's started 5 times within an hour, instead of restarting forever.
+# The interval has to be much longer than 5 x RestartSec. systemd's default is
+# 10 seconds, so with RestartSec=60 the limit would never be reached.
+StartLimitIntervalSec=3600
+StartLimitBurst=5
 
 [Service]
 # This activates the conda environment, so that nextflow and conda are available.
